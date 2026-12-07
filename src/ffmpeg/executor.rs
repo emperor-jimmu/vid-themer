@@ -217,7 +217,7 @@ impl FFmpegExecutor {
             codec: &metadata.codec,
             color_transfer: metadata.color_transfer.as_deref(),
             pix_fmt: None,
-            target_resolution: self.resolution.clone(),
+            target_resolution: self.resolution,
             include_audio: attempt.include_audio,
             use_hw_accel: self.use_hw_accel,
             audio_stream_index: metadata.audio_stream_index,

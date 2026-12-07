@@ -308,7 +308,7 @@ pub fn build_extract_command(config: &ExtractConfig) -> Vec<OsString> {
     // Video filters
     let filters = build_video_filters(
         config.source_resolution,
-        config.target_resolution.clone(),
+        config.target_resolution,
         config.codec,
         config.color_transfer,
         config.pix_fmt,

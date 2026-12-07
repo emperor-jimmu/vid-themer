@@ -1,4 +1,4 @@
-name: Build and Publish
+name: CI
 
 on:
   push:
@@ -6,19 +6,61 @@ on:
       - master
     tags:
       - 'v*'
-  release:
-    types: [published]
+  pull_request:
 
 permissions:
   contents: write
   id-token: write
   attestations: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_TERM_COLOR: always
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6.0.2
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install FFmpeg
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   sudo apt-get install -y ffmpeg ;;
+            macOS)   brew install ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress ;;
+          esac
+          ffmpeg -version
+
+      - name: Run tests
+        run: cargo test --locked
+
   check-version:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.get_version.outputs.VERSION }}
@@ -30,7 +72,7 @@ jobs:
         id: get_version
         run: |
           VERSION=$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "VERSION=$VERSION" >> ""
 
       - name: Check Existing Release
         id: check_release
@@ -38,30 +80,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "v${{ steps.get_version.outputs.VERSION }}" > /dev/null 2>&1; then
-            echo "EXISTS=true" >> $GITHUB_OUTPUT
+            echo "EXISTS=true" >> ""
           else
-            echo "EXISTS=false" >> $GITHUB_OUTPUT
+            echo "EXISTS=false" >> ""
           fi
-
-  test:
-    needs: check-version
-    if: needs.check-version.outputs.exists == 'false'
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-          - os: windows-latest
-          - os: macos-latest
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v6.0.2
-
-      - name: Run Tests
-        run: cargo test
 
   build:
     needs: [check-version, test]
-    if: needs.check-version.outputs.exists == 'false'
+    if: github.event_name != 'pull_request' && needs.check-version.outputs.exists == 'false'
     strategy:
       matrix:
         include:
@@ -81,11 +107,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.2
 
+      - uses: Swatinem/rust-cache@v2
+
       - name: Add Rust target
         run: rustup target add ${{ matrix.target }}
 
       - name: Compile Executable
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Rename artifact
         shell: bash
@@ -104,6 +132,7 @@ jobs:
 
   publish:
     needs: [check-version, build]
+    if: github.event_name != 'pull_request' && needs.check-version.outputs.exists == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
@@ -125,14 +154,12 @@ jobs:
             --generate-notes
 
   docker:
-    needs: check-version
+    needs: test
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    env:
-      VERSION: ${{ needs.check-version.outputs.version }}
     steps:
       - uses: actions/checkout@v6.0.2
 
