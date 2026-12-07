@@ -1,7 +1,7 @@
 // Progress reporting and user feedback
 
 use crate::logger::FailureLogger;
-use crate::processor::ProcessResult;
+use crate::processor::ProcessOutcome;
 use colored::Colorize;
 use std::io::Write;
 
@@ -90,18 +90,21 @@ impl ProgressReporter {
         }
     }
 
-    pub fn update(&mut self, result: &ProcessResult) {
-        if result.success {
-            self.successful += 1;
-        } else {
-            self.failed += 1;
-            if let Some(error) = &result.error_message {
-                println!("  {} {}", "X".bright_red().bold(), error.bright_red());
-            }
+    pub fn update(&mut self, outcome: &ProcessOutcome) {
+        match outcome {
+            ProcessOutcome::Skipped | ProcessOutcome::Extracted => self.successful += 1,
+            ProcessOutcome::Failed { error_message, .. } => {
+                self.failed += 1;
+                println!(
+                    "  {} {}",
+                    "X".bright_red().bold(),
+                    error_message.bright_red()
+                );
 
-            // Log failure to file if logger is available
-            if let Some(logger) = &self.logger {
-                logger.log_failure(result, result.ffmpeg_stderr.as_deref());
+                // Log failure to file if logger is available
+                if let Some(logger) = &self.logger {
+                    logger.log_failure(outcome);
+                }
             }
         }
     }

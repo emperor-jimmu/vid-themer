@@ -2,20 +2,23 @@ use super::*;
 use proptest::prelude::*;
 use std::path::PathBuf;
 
-// Helper function to create a ProcessResult for testing
-fn create_process_result(
+// Helper function to create a ProcessOutcome for testing
+fn create_outcome(
     video_path: &str,
     output_path: &str,
     success: bool,
     error_message: Option<String>,
-) -> ProcessResult {
-    ProcessResult {
-        video_path: PathBuf::from(video_path),
-        output_path: PathBuf::from(output_path),
-        success,
-        error_message,
-        ffmpeg_stderr: None,
-        clips_generated: if success { 1 } else { 0 },
+) -> ProcessOutcome {
+    if success {
+        ProcessOutcome::Extracted
+    } else {
+        ProcessOutcome::Failed {
+            video_path: PathBuf::from(video_path),
+            error_message: error_message.unwrap_or_default(),
+            ffmpeg_stderr: None,
+            clips_generated: 0,
+            output_path: (!output_path.is_empty()).then(|| PathBuf::from(output_path)),
+        }
     }
 }
 
@@ -70,14 +73,14 @@ proptest! {
 
             // Create a process result
             let result = if is_success {
-                create_process_result(
+                create_outcome(
                     &format!("/path/to/video_{}.mp4", i),
                     &format!("/path/to/backdrops/backdrop_{}.mp4", i),
                     true,
                     None,
                 )
             } else {
-                create_process_result(
+                create_outcome(
                     &format!("/path/to/video_{}.mp4", i),
                     "",
                     false,
@@ -235,7 +238,7 @@ fn test_progress_updates_single_video() {
     assert_eq!(reporter.total, 1);
     assert_eq!(reporter.current, 0);
 
-    let result = create_process_result(
+    let result = create_outcome(
         "/path/to/video.mp4",
         "/path/to/backdrops/backdrop.mp4",
         true,
@@ -261,7 +264,7 @@ fn test_progress_updates_multiple_videos_all_success() {
     reporter.start(total);
 
     for i in 0..total {
-        let result = create_process_result(
+        let result = create_outcome(
             &format!("/path/to/video_{}.mp4", i),
             &format!("/path/to/backdrops/backdrop_{}.mp4", i),
             true,
@@ -292,7 +295,7 @@ fn test_progress_updates_multiple_videos_all_failed() {
     reporter.start(total);
 
     for i in 0..total {
-        let result = create_process_result(
+        let result = create_outcome(
             &format!("/path/to/video_{}.mp4", i),
             "",
             false,
@@ -322,7 +325,7 @@ fn test_progress_updates_mixed_success_and_failure() {
     reporter.start(4);
 
     // Video 1: Success
-    let result1 = create_process_result(
+    let result1 = create_outcome(
         "/path/to/video_1.mp4",
         "/path/to/backdrops/backdrop_1.mp4",
         true,
@@ -335,7 +338,7 @@ fn test_progress_updates_mixed_success_and_failure() {
     assert_eq!(reporter.failed, 0);
 
     // Video 2: Failure
-    let result2 = create_process_result(
+    let result2 = create_outcome(
         "/path/to/video_2.mp4",
         "",
         false,
@@ -348,7 +351,7 @@ fn test_progress_updates_mixed_success_and_failure() {
     assert_eq!(reporter.failed, 1);
 
     // Video 3: Success
-    let result3 = create_process_result(
+    let result3 = create_outcome(
         "/path/to/video_3.mp4",
         "/path/to/backdrops/backdrop_3.mp4",
         true,
@@ -361,7 +364,7 @@ fn test_progress_updates_mixed_success_and_failure() {
     assert_eq!(reporter.failed, 1);
 
     // Video 4: Failure
-    let result4 = create_process_result(
+    let result4 = create_outcome(
         "/path/to/video_4.mp4",
         "",
         false,
@@ -385,7 +388,7 @@ fn test_progress_current_never_exceeds_total() {
     reporter.start(total);
 
     for i in 0..total {
-        let result = create_process_result(
+        let result = create_outcome(
             &format!("/path/to/video_{}.mp4", i),
             &format!("/path/to/backdrops/backdrop_{}.mp4", i),
             true,
@@ -414,7 +417,7 @@ fn test_summary_message() {
     // Test case 1: All successful
     reporter.start(5);
     for i in 0..5 {
-        let result = create_process_result(
+        let result = create_outcome(
             &format!("/path/to/video_{}.mp4", i),
             &format!("/path/to/backdrops/backdrop_{}.mp4", i),
             true,
@@ -439,7 +442,7 @@ fn test_summary_message() {
     let mut reporter2 = ProgressReporter::new();
     reporter2.start(3);
     for i in 0..3 {
-        let result = create_process_result(
+        let result = create_outcome(
             &format!("/path/to/video_{}.mp4", i),
             "",
             false,
@@ -466,7 +469,7 @@ fn test_summary_message() {
 
     // Process 7 successful videos
     for i in 0..7 {
-        let result = create_process_result(
+        let result = create_outcome(
             &format!("/path/to/video_{}.mp4", i),
             &format!("/path/to/backdrops/backdrop_{}.mp4", i),
             true,
@@ -478,7 +481,7 @@ fn test_summary_message() {
 
     // Process 3 failed videos
     for i in 7..10 {
-        let result = create_process_result(
+        let result = create_outcome(
             &format!("/path/to/video_{}.mp4", i),
             "",
             false,
@@ -517,4 +520,16 @@ fn test_summary_message() {
     // Verify counts remain at zero
     assert_eq!(reporter4.successful, 0);
     assert_eq!(reporter4.failed, 0);
+}
+
+#[test]
+fn skipped_outcome_counts_as_success() {
+    let mut reporter = ProgressReporter::new();
+    reporter.start(1);
+    reporter.current += 1;
+
+    reporter.update(&ProcessOutcome::Skipped);
+
+    assert_eq!(reporter.successful, 1);
+    assert_eq!(reporter.failed, 0);
 }

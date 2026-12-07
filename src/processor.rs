@@ -28,11 +28,10 @@ impl VideoProcessor {
         }
     }
 
-    pub fn process_video<F>(&self, video: &VideoFile, mut progress_callback: F) -> ProcessResult
+    pub fn process_video<F>(&self, video: &VideoFile, mut progress_callback: F) -> ProcessOutcome
     where
         F: FnMut(usize, usize, &str),
     {
-        let video_path = video.path.clone();
         let backdrops = Backdrops::at(&video.parent_dir);
         let existing_clip_count = if self.force {
             0
@@ -48,14 +47,7 @@ impl VideoProcessor {
                     e
                 );
             }
-            return ProcessResult {
-                video_path,
-                output_path: PathBuf::new(),
-                success: true,
-                error_message: None,
-                ffmpeg_stderr: None,
-                clips_generated: 0,
-            };
+            return ProcessOutcome::Skipped;
         }
 
         let clips_to_generate = self.clip_count as usize - existing_clip_count;
@@ -69,13 +61,12 @@ impl VideoProcessor {
                     }
                     _ => format!("Failed to get video duration: {}", e),
                 };
-                return ProcessResult {
-                    video_path,
-                    output_path: PathBuf::new(),
-                    success: false,
-                    error_message: Some(error_message),
+                return ProcessOutcome::Failed {
+                    video_path: video.path.clone(),
+                    error_message,
                     ffmpeg_stderr: e.stderr().map(|s| s.to_string()),
                     clips_generated: 0,
+                    output_path: None,
                 };
             }
         };
@@ -84,16 +75,15 @@ impl VideoProcessor {
             .selector
             .select(&video.path, metadata.duration, clips_to_generate);
         if time_ranges.is_empty() {
-            return ProcessResult {
-                video_path,
-                output_path: PathBuf::new(),
-                success: false,
-                error_message: Some(format!(
+            return ProcessOutcome::Failed {
+                video_path: video.path.clone(),
+                error_message: format!(
                     "No valid clips could be selected (requested: {} clips)",
                     clips_to_generate
-                )),
+                ),
                 ffmpeg_stderr: None,
                 clips_generated: 0,
+                output_path: None,
             };
         }
 
@@ -107,21 +97,19 @@ impl VideoProcessor {
         }
 
         if let Err(e) = backdrops.ensure_dir() {
-            return ProcessResult {
-                video_path,
-                output_path: PathBuf::new(),
-                success: false,
-                error_message: Some(format!(
+            return ProcessOutcome::Failed {
+                video_path: video.path.clone(),
+                error_message: format!(
                     "Failed to create output directory for {}: {}",
                     video.path.display(),
                     e
-                )),
+                ),
                 ffmpeg_stderr: None,
                 clips_generated: 0,
+                output_path: None,
             };
         }
 
-        let mut last_output_path = PathBuf::new();
         let total_clips = time_ranges.len();
 
         for (index, time_range) in time_ranges.iter().enumerate() {
@@ -131,25 +119,23 @@ impl VideoProcessor {
                 .file_name()
                 .map(|name| name.to_string_lossy())
                 .unwrap_or_default();
-            last_output_path = output_path.clone();
 
             if let Err(e) =
                 self.ffmpeg
                     .extract_clip(&video.path, time_range, &output_path, &metadata)
             {
-                return ProcessResult {
-                    video_path,
-                    output_path,
-                    success: false,
-                    error_message: Some(format!(
+                return ProcessOutcome::Failed {
+                    video_path: video.path.clone(),
+                    error_message: format!(
                         "Failed to extract clip {} of {} (backdrop{}.mp4): {}",
                         index + 1,
                         time_ranges.len(),
                         clip_num,
                         e
-                    )),
+                    ),
                     ffmpeg_stderr: e.stderr().map(|s| s.to_string()),
                     clips_generated: index,
+                    output_path: Some(output_path),
                 };
             }
 
@@ -164,22 +150,19 @@ impl VideoProcessor {
             );
         }
 
-        ProcessResult {
-            video_path,
-            output_path: last_output_path,
-            success: true,
-            error_message: None,
-            ffmpeg_stderr: None,
-            clips_generated: time_ranges.len(),
-        }
+        ProcessOutcome::Extracted
     }
 }
 
-pub struct ProcessResult {
-    pub video_path: PathBuf,
-    pub output_path: PathBuf,
-    pub success: bool,
-    pub error_message: Option<String>,
-    pub ffmpeg_stderr: Option<String>,
-    pub clips_generated: usize,
+#[derive(Debug)]
+pub enum ProcessOutcome {
+    Skipped,
+    Extracted,
+    Failed {
+        video_path: PathBuf,
+        error_message: String,
+        ffmpeg_stderr: Option<String>,
+        clips_generated: usize,
+        output_path: Option<PathBuf>,
+    },
 }

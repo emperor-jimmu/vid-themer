@@ -1,6 +1,6 @@
 // Failure logging for debugging
 
-use crate::processor::ProcessResult;
+use crate::processor::ProcessOutcome;
 use chrono::Local;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -32,32 +32,37 @@ impl FailureLogger {
     }
 
     /// Log a failed processing result with detailed error information
-    pub fn log_failure(&self, result: &ProcessResult, ffmpeg_stderr: Option<&str>) {
-        if let Err(e) = self.write_failure(result, ffmpeg_stderr) {
+    pub fn log_failure(&self, outcome: &ProcessOutcome) {
+        if let Err(e) = self.write_failure(outcome) {
             eprintln!("Warning: Failed to write to log file: {}", e);
         }
     }
 
-    fn write_failure(
-        &self,
-        result: &ProcessResult,
-        ffmpeg_stderr: Option<&str>,
-    ) -> std::io::Result<()> {
+    fn write_failure(&self, outcome: &ProcessOutcome) -> std::io::Result<()> {
+        let ProcessOutcome::Failed {
+            video_path,
+            error_message,
+            ffmpeg_stderr,
+            clips_generated,
+            output_path,
+        } = outcome
+        else {
+            return Ok(());
+        };
+
         let mut file = OpenOptions::new().append(true).open(&self.log_path)?;
 
         writeln!(file, "----------------------------------------")?;
-        writeln!(file, "FAILURE: {}", result.video_path.display())?;
+        writeln!(file, "FAILURE: {}", video_path.display())?;
         writeln!(file, "----------------------------------------")?;
 
-        if let Some(error_msg) = &result.error_message {
-            writeln!(file, "Error: {}", error_msg)?;
-        }
+        writeln!(file, "Error: {}", error_message)?;
 
         // Include clip generation information for multi-clip failures
-        writeln!(file, "Clips Generated: {}", result.clips_generated)?;
+        writeln!(file, "Clips Generated: {}", clips_generated)?;
 
-        if !result.output_path.as_os_str().is_empty() {
-            writeln!(file, "Output Path: {}", result.output_path.display())?;
+        if let Some(path) = output_path {
+            writeln!(file, "Output Path: {}", path.display())?;
         }
 
         if let Some(stderr) = ffmpeg_stderr {
@@ -115,16 +120,15 @@ mod tests {
         let video_path = temp_dir.join("test").join("video.mp4");
         let output_path = temp_dir.join("test").join("backdrops").join("backdrop.mp4");
 
-        let result = ProcessResult {
+        let outcome = ProcessOutcome::Failed {
             video_path: video_path.clone(),
-            output_path,
-            success: false,
-            error_message: Some("Test error".to_string()),
-            ffmpeg_stderr: None,
+            error_message: "Test error".to_string(),
+            ffmpeg_stderr: Some("FFmpeg stderr output".to_string()),
             clips_generated: 0,
+            output_path: Some(output_path),
         };
 
-        logger.log_failure(&result, Some("FFmpeg stderr output"));
+        logger.log_failure(&outcome);
 
         // Verify log file contains the failure
         let log_content = fs::read_to_string(logger.log_path()).unwrap();
@@ -166,16 +170,15 @@ mod tests {
             .join("backdrops")
             .join("backdrop2.mp4");
 
-        let result = ProcessResult {
+        let outcome = ProcessOutcome::Failed {
             video_path: video_path.clone(),
-            output_path,
-            success: false,
-            error_message: Some("Failed to extract clip 2 of 3".to_string()),
+            error_message: "Failed to extract clip 2 of 3".to_string(),
             ffmpeg_stderr: None,
             clips_generated: 1,
+            output_path: Some(output_path),
         };
 
-        logger.log_failure(&result, None);
+        logger.log_failure(&outcome);
 
         // Verify log file contains the multi-clip failure information
         let log_content = fs::read_to_string(logger.log_path()).unwrap();
