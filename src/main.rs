@@ -1,5 +1,6 @@
 // CLI entry point and application orchestration
 
+mod backdrops;
 mod cli;
 mod error;
 mod ffmpeg;
@@ -131,7 +132,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create FFmpegExecutor with resolution and audio settings
     let ffmpeg_executor = FFmpegExecutor::new(args.resolution, args.include_audio, args.hw_accel);
 
-
     let clip_config = selector::ClipConfig {
         min_duration: args.min_duration,
         max_duration: args.max_duration,
@@ -158,12 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // Create VideoProcessor with selector and executor
-    let processor = VideoProcessor::new(
-        selector,
-        ffmpeg_executor,
-        args.clip_count,
-        args.force,
-    );
+    let processor = VideoProcessor::new(selector, ffmpeg_executor, args.clip_count, args.force);
 
     // Create ProgressReporter with logger
     let logger = match FailureLogger::new() {

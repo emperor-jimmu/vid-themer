@@ -1,12 +1,9 @@
 // Video file discovery and directory traversal
 
+use crate::backdrops::{Backdrops, DIR};
 use crate::error::ScanError;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
-
-// Constants for output directory and file naming
-pub const BACKDROPS_DIR: &str = "backdrops";
-const DONE_MARKER: &str = "done.ext";
 
 pub struct VideoScanner {
     pub root_path: PathBuf,
@@ -33,7 +30,7 @@ impl VideoScanner {
     /// (the processor will handle counting existing clips and writing done.ext).
     fn should_skip_directory(&self, dir: &Path) -> bool {
         // Skip if it's a backdrops directory
-        if dir.file_name().and_then(|n| n.to_str()) == Some(BACKDROPS_DIR) {
+        if dir.file_name().and_then(|n| n.to_str()) == Some(DIR) {
             return true;
         }
 
@@ -42,16 +39,7 @@ impl VideoScanner {
             return false;
         }
 
-        // Only skip if done.ext marker exists
-        let backdrops_dir = dir.join(BACKDROPS_DIR);
-        if backdrops_dir.exists() && backdrops_dir.is_dir() {
-            let done_marker = backdrops_dir.join(DONE_MARKER);
-            if done_marker.exists() && done_marker.is_file() {
-                return true;
-            }
-        }
-
-        false
+        Backdrops::at(dir).is_done()
     }
 
     /// Check if a directory name matches the movie folder format: "<name> (<year>)"
@@ -97,7 +85,7 @@ impl VideoScanner {
                     && let Some(dir_name) = path.file_name().and_then(|n| n.to_str())
                 {
                     // Allow backdrops directories (already handled above)
-                    if dir_name == BACKDROPS_DIR {
+                    if dir_name == DIR {
                         return false; // already filtered by should_skip_directory
                     }
                     // Skip non-movie-format subdirectories
@@ -170,17 +158,6 @@ impl VideoScanner {
             skipped_dirs,
         })
     }
-}
-
-/// Write a done.ext marker file in the given backdrops directory.
-/// The file contains JSON with the current timestamp.
-pub fn write_done_marker(backdrops_dir: &Path) -> std::io::Result<()> {
-    let now = chrono::Local::now();
-    let content = format!(
-        "{{\n  \"completed_at\": \"{}\"\n}}\n",
-        now.format("%Y-%m-%dT%H:%M:%S%:z")
-    );
-    std::fs::write(backdrops_dir.join(DONE_MARKER), content)
 }
 
 #[cfg(test)]

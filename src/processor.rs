@@ -1,11 +1,10 @@
 // Video processing pipeline coordination
 
+use crate::backdrops::Backdrops;
 use crate::ffmpeg::{FFmpegExecutor, probe};
 use crate::scanner::VideoFile;
 use crate::selector::ClipSelector;
 use std::path::PathBuf;
-
-const BACKDROPS_DIR: &str = "backdrops";
 
 pub struct VideoProcessor {
     selector: Box<dyn ClipSelector>,
@@ -34,17 +33,15 @@ impl VideoProcessor {
         F: FnMut(usize, usize, &str),
     {
         let video_path = video.path.clone();
-        let backdrops_dir = video.parent_dir.join(BACKDROPS_DIR);
-        let existing_clip_count = if !self.force && backdrops_dir.exists() {
-            self.count_existing_clips(&backdrops_dir)
-        } else {
+        let backdrops = Backdrops::at(&video.parent_dir);
+        let existing_clip_count = if self.force {
             0
+        } else {
+            backdrops.existing_clips()
         };
 
-        if existing_clip_count >= self.clip_count {
-            if backdrops_dir.exists()
-                && let Err(e) = crate::scanner::write_done_marker(&backdrops_dir)
-            {
+        if existing_clip_count >= self.clip_count as usize {
+            if let Err(e) = backdrops.mark_done() {
                 eprintln!(
                     "Warning: Failed to write done marker for {}: {}",
                     video.path.display(),
@@ -61,7 +58,7 @@ impl VideoProcessor {
             };
         }
 
-        let clips_to_generate = self.clip_count - existing_clip_count;
+        let clips_to_generate = self.clip_count as usize - existing_clip_count;
 
         let metadata = match probe(&video.path) {
             Ok(metadata) => metadata,
@@ -98,7 +95,7 @@ impl VideoProcessor {
             };
         }
 
-        if time_ranges.len() < clips_to_generate as usize {
+        if time_ranges.len() < clips_to_generate {
             eprintln!(
                 "Warning: Only generated {} of {} requested clips for {}",
                 time_ranges.len(),
@@ -106,34 +103,38 @@ impl VideoProcessor {
                 video.path.display()
             );
         }
-        time_ranges.truncate(clips_to_generate as usize);
+        time_ranges.truncate(clips_to_generate);
 
-        let backdrops_dir = match self.create_backdrops_directory(video) {
-            Ok(dir) => dir,
-            Err(e) => {
-                return ProcessResult {
-                    video_path,
-                    output_path: PathBuf::new(),
-                    success: false,
-                    error_message: Some(format!("Failed to create output directory: {}", e)),
-                    ffmpeg_stderr: None,
-                    clips_generated: 0,
-                };
-            }
-        };
+        if let Err(e) = backdrops.ensure_dir() {
+            return ProcessResult {
+                video_path,
+                output_path: PathBuf::new(),
+                success: false,
+                error_message: Some(format!(
+                    "Failed to create output directory for {}: {}",
+                    video.path.display(),
+                    e
+                )),
+                ffmpeg_stderr: None,
+                clips_generated: 0,
+            };
+        }
 
         let mut last_output_path = PathBuf::new();
         let total_clips = time_ranges.len();
 
         for (index, time_range) in time_ranges.iter().enumerate() {
-            let clip_num = existing_clip_count as usize + index + 1;
-            let output_filename = format!("backdrop{}.mp4", clip_num);
-            let output_path = backdrops_dir.join(&output_filename);
+            let clip_num = existing_clip_count + index + 1;
+            let output_path = backdrops.clip_path(clip_num);
+            let output_filename = output_path
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default();
             last_output_path = output_path.clone();
 
-            if let Err(e) = self
-                .ffmpeg
-                .extract_clip(&video.path, time_range, &output_path, &metadata)
+            if let Err(e) =
+                self.ffmpeg
+                    .extract_clip(&video.path, time_range, &output_path, &metadata)
             {
                 return ProcessResult {
                     video_path,
@@ -154,7 +155,7 @@ impl VideoProcessor {
             progress_callback(index + 1, total_clips, &output_filename);
         }
 
-        if let Err(e) = crate::scanner::write_done_marker(&backdrops_dir) {
+        if let Err(e) = backdrops.mark_done() {
             eprintln!(
                 "Warning: Failed to write done marker for {}: {}",
                 video.path.display(),
@@ -171,34 +172,6 @@ impl VideoProcessor {
             clips_generated: time_ranges.len(),
         }
     }
-
-    fn count_existing_clips(&self, backdrops_dir: &std::path::Path) -> u8 {
-        let mut count = 0u8;
-        for i in 1..=4 {
-            let backdrop_path = backdrops_dir.join(format!("backdrop{}.mp4", i));
-            if let Ok(metadata) = std::fs::metadata(&backdrop_path) {
-                if metadata.is_file() && metadata.len() > 0 {
-                    count += 1;
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        count
-    }
-
-    fn create_backdrops_directory(&self, video: &VideoFile) -> Result<PathBuf, ProcessError> {
-        let backdrops_dir = video.parent_dir.join(BACKDROPS_DIR);
-        std::fs::create_dir_all(&backdrops_dir).map_err(|e| {
-            ProcessError::OutputDirectoryCreationFailed(format!(
-                "Failed to create directory {:?}: {}",
-                backdrops_dir, e
-            ))
-        })?;
-        Ok(backdrops_dir)
-    }
 }
 
 pub struct ProcessResult {
@@ -208,10 +181,4 @@ pub struct ProcessResult {
     pub error_message: Option<String>,
     pub ffmpeg_stderr: Option<String>,
     pub clips_generated: usize,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ProcessError {
-    #[error("Failed to create output directory: {0}")]
-    OutputDirectoryCreationFailed(String),
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::backdrops::Backdrops;
 use proptest::prelude::*;
 use std::fs;
 use std::io::Write;
@@ -189,9 +190,7 @@ fn test_done_marker_skips_directory_and_force_mode_ignores_it() {
     fs::create_dir_all(&done_movie_dir).unwrap();
     let done_video = done_movie_dir.join("movie.mp4");
     fs::File::create(&done_video).unwrap();
-    let backdrops_dir = done_movie_dir.join("backdrops");
-    fs::create_dir_all(&backdrops_dir).unwrap();
-    write_done_marker(&backdrops_dir).unwrap();
+    Backdrops::at(&done_movie_dir).mark_done().unwrap();
 
     let undone_movie_dir = temp_dir.join("Undone Movie (2021)");
     fs::create_dir_all(&undone_movie_dir).unwrap();
@@ -205,26 +204,6 @@ fn test_done_marker_skips_directory_and_force_mode_ignores_it() {
     let forced = VideoScanner::new(temp_dir.clone(), true).scan().unwrap();
     assert_eq!(forced.videos.len(), 2);
     assert!(forced.videos.iter().any(|v| v.path == done_video));
-
-    let _ = fs::remove_dir_all(&temp_dir);
-}
-
-#[test]
-fn test_done_marker_json_content() {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "done_marker_json_test_{}_{}",
-        std::process::id(),
-        rand::random::<u32>()
-    ));
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).unwrap();
-
-    write_done_marker(&temp_dir).unwrap();
-
-    let content = fs::read_to_string(temp_dir.join("done.ext")).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
-    assert!(parsed.get("completed_at").is_some());
-    assert!(parsed["completed_at"].is_string());
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
