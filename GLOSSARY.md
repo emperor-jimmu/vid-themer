@@ -9,8 +9,12 @@ A directory named `"Movie Name (Year)"` that groups a movie's video files and it
 _Avoid_: movie directory, media folder
 
 **Clip**:
-A contiguous segment of a movie, selected by start time and duration, that is a candidate for extraction.
+A contiguous portion of a movie, selected by start time and duration, that is a candidate for extraction.
 _Avoid_: segment, excerpt
+
+**Segment**:
+A fixed-length analysis window of a movie, scored for audio intensity or motion.
+_Avoid_: peak, candidate
 
 **Backdrop**:
 An encoded output file produced from a selected clip and stored in the movie folder's backdrops directory.
