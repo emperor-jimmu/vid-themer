@@ -72,7 +72,7 @@ jobs:
         id: get_version
         run: |
           VERSION=$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)
-          echo "VERSION=$VERSION" >> ""
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Check Existing Release
         id: check_release
@@ -80,9 +80,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "v${{ steps.get_version.outputs.VERSION }}" > /dev/null 2>&1; then
-            echo "EXISTS=true" >> ""
+            echo "EXISTS=true" >> "$GITHUB_OUTPUT"
           else
-            echo "EXISTS=false" >> ""
+            echo "EXISTS=false" >> "$GITHUB_OUTPUT"
           fi
 
   build:
