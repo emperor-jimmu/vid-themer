@@ -293,7 +293,11 @@ pub fn build_extract_command(config: &ExtractConfig) -> Vec<OsString> {
     ]);
 
     // Video codec
-    args.extend(build_video_codec_args(config.use_hw_accel).into_iter().map(OsString::from));
+    args.extend(
+        build_video_codec_args(config.use_hw_accel)
+            .into_iter()
+            .map(OsString::from),
+    );
 
     // Pixel format and GOP settings
     args.extend(["-pix_fmt".into(), encoding::PIX_FMT.into()]);
@@ -312,7 +316,11 @@ pub fn build_extract_command(config: &ExtractConfig) -> Vec<OsString> {
     args.extend(["-vf".into(), filters.into()]);
 
     // Audio
-    args.extend(build_audio_args(config.include_audio).into_iter().map(OsString::from));
+    args.extend(
+        build_audio_args(config.include_audio)
+            .into_iter()
+            .map(OsString::from),
+    );
 
     // Muxer options - faststart moves moov atom to beginning for browser streaming
     args.extend(["-movflags".into(), muxer::MOVFLAGS.into()]);
@@ -348,11 +356,12 @@ pub fn build_fade_command(input_path: &Path, output_path: &Path, duration: f64) 
         )
         .into(),
     ]);
-    args.extend(build_video_codec_args(false).into_iter().map(OsString::from));
-    args.extend([
-        "-pix_fmt".into(),
-        encoding::PIX_FMT.into(),
-    ]);
+    args.extend(
+        build_video_codec_args(false)
+            .into_iter()
+            .map(OsString::from),
+    );
+    args.extend(["-pix_fmt".into(), encoding::PIX_FMT.into()]);
     args.extend(build_gop_args().into_iter().map(OsString::from));
     args.extend(build_color_args().into_iter().map(OsString::from));
     args.extend([
@@ -369,4 +378,3 @@ pub fn build_fade_command(input_path: &Path, output_path: &Path, duration: f64) 
     args.push(output_path.into());
     args
 }
-

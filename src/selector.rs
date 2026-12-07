@@ -85,12 +85,7 @@ fn fallback(duration: f64, policy: &Policy) -> Vec<TimeRange> {
     vec![]
 }
 
-fn gaps_for(
-    intro: f64,
-    outro: f64,
-    clips: &[TimeRange],
-    clip_duration: f64,
-) -> Vec<(f64, f64)> {
+fn gaps_for(intro: f64, outro: f64, clips: &[TimeRange], clip_duration: f64) -> Vec<(f64, f64)> {
     let mut sorted = clips.to_vec();
     sorted.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
 
@@ -130,7 +125,8 @@ fn select_random(duration: f64, policy: &Policy) -> Vec<TimeRange> {
     let mut empty_gaps = 0u32;
     while clips.len() < policy.clip_count as usize && attempts < 1000 {
         attempts += 1;
-        let clip_duration = rng.random_range(policy.config.min_duration..=policy.config.max_duration);
+        let clip_duration =
+            rng.random_range(policy.config.min_duration..=policy.config.max_duration);
         let gaps = gaps_for(intro, outro, &clips, clip_duration);
         if gaps.is_empty() {
             empty_gaps += 1;
@@ -169,8 +165,8 @@ fn select_from_peaks(peaks: &[Peak], duration: f64, policy: &Policy) -> Vec<Time
         return fallback(duration, policy);
     }
 
-    let clip_duration =
-        policy.config.min_duration + (policy.config.max_duration - policy.config.min_duration) * 0.5;
+    let clip_duration = policy.config.min_duration
+        + (policy.config.max_duration - policy.config.min_duration) * 0.5;
     let mut selected = Vec::new();
     for peak in peaks {
         if selected.len() >= policy.clip_count as usize {
@@ -394,6 +390,9 @@ mod tests {
             },
         ];
         let gaps = gaps_for(0.0, 100.0, &clips, 10.0);
-        assert!(gaps.iter().any(|(start, end)| *start == 20.0 && *end == 40.0));
+        assert!(
+            gaps.iter()
+                .any(|(start, end)| *start == 20.0 && *end == 40.0)
+        );
     }
 }

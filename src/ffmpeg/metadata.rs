@@ -63,7 +63,11 @@ pub fn get_video_metadata(video_path: &Path) -> Result<VideoMetadata, FFmpegErro
         .output()
         .map_err(|e| {
             FFmpegError::failed(
-                format!("Failed to execute ffprobe on '{}': {}", video_path.display(), e),
+                format!(
+                    "Failed to execute ffprobe on '{}': {}",
+                    video_path.display(),
+                    e
+                ),
                 None,
             )
         })?;

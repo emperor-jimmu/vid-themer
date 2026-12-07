@@ -227,7 +227,11 @@ impl FFmpegExecutor {
         let args = command_builder::build_extract_command(&config);
         let output = Command::new("ffmpeg").args(&args).output().map_err(|e| {
             FFmpegError::failed(
-                format!("Failed to execute ffmpeg for '{}': {}", video_path.display(), e),
+                format!(
+                    "Failed to execute ffmpeg for '{}': {}",
+                    video_path.display(),
+                    e
+                ),
                 None,
             )
         })?;
@@ -305,19 +309,23 @@ fn classify_stderr_error(stderr: &str) -> Option<FFmpegError> {
     None
 }
 
-fn apply_fade_effect(input_path: &Path, output_path: &Path, duration: f64) -> Result<(), FFmpegError> {
+fn apply_fade_effect(
+    input_path: &Path,
+    output_path: &Path,
+    duration: f64,
+) -> Result<(), FFmpegError> {
     let fade_out_start = duration - fade::FADE_OUT_DURATION;
     if fade_out_start <= fade::FADE_IN_DURATION {
-        std::fs::rename(input_path, output_path).map_err(|e| {
-            FFmpegError::failed(format!("Failed to rename file: {}", e), None)
-        })?;
+        std::fs::rename(input_path, output_path)
+            .map_err(|e| FFmpegError::failed(format!("Failed to rename file: {}", e), None))?;
         return Ok(());
     }
 
     let args = command_builder::build_fade_command(input_path, output_path, duration);
-    let output = Command::new("ffmpeg").args(&args).output().map_err(|e| {
-        FFmpegError::failed(format!("Failed to apply fade effect: {}", e), None)
-    })?;
+    let output = Command::new("ffmpeg")
+        .args(&args)
+        .output()
+        .map_err(|e| FFmpegError::failed(format!("Failed to apply fade effect: {}", e), None))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
         if (stderr.contains("unspecified pixel format")
@@ -338,16 +346,25 @@ fn apply_fade_effect(input_path: &Path, output_path: &Path, duration: f64) -> Re
 
 fn validate_output(output_path: &Path) -> Result<(), FFmpegError> {
     if !output_path.exists() {
-        return Err(FFmpegError::failed("Output file was not created".to_string(), None));
+        return Err(FFmpegError::failed(
+            "Output file was not created".to_string(),
+            None,
+        ));
     }
     let metadata = std::fs::metadata(output_path)
         .map_err(|e| FFmpegError::failed(format!("Cannot read output file: {}", e), None))?;
     if metadata.len() == 0 {
-        return Err(FFmpegError::failed("Output file is empty (0 bytes)".to_string(), None));
+        return Err(FFmpegError::failed(
+            "Output file is empty (0 bytes)".to_string(),
+            None,
+        ));
     }
     if metadata.len() < 1024 {
         return Err(FFmpegError::failed(
-            format!("Output file is too small ({} bytes), likely corrupted", metadata.len()),
+            format!(
+                "Output file is too small ({} bytes), likely corrupted",
+                metadata.len()
+            ),
             None,
         ));
     }
@@ -377,7 +394,11 @@ fn duration_matches(output_path: &Path, expected_duration: f64) -> Result<bool, 
     let duration_str = String::from_utf8_lossy(&output.stdout);
     let actual_duration: f64 = duration_str.trim().parse().map_err(|e| {
         FFmpegError::failed(
-            format!("Failed to parse clip duration '{}': {}", duration_str.trim(), e),
+            format!(
+                "Failed to parse clip duration '{}': {}",
+                duration_str.trim(),
+                e
+            ),
             None,
         )
     })?;
@@ -422,10 +443,13 @@ mod tests {
     #[test]
     fn duration_miss_retries_conservative_once() {
         let steps = walk(true, &[Outcome::DurationMiss, Outcome::DurationOk]);
-        assert_eq!(steps[1], Decision::Run(Attempt {
-            seek: SeekMode::Conservative,
-            include_audio: true,
-        }));
+        assert_eq!(
+            steps[1],
+            Decision::Run(Attempt {
+                seek: SeekMode::Conservative,
+                include_audio: true,
+            })
+        );
         assert_eq!(steps[2], Decision::Fade);
     }
 
@@ -463,7 +487,10 @@ mod tests {
 
     #[test]
     fn recovery_audio_failure_drops_audio_and_still_fades() {
-        let steps = walk(true, &[Outcome::Corrupt, Outcome::AudioFail, Outcome::DurationOk]);
+        let steps = walk(
+            true,
+            &[Outcome::Corrupt, Outcome::AudioFail, Outcome::DurationOk],
+        );
         assert_eq!(
             steps[2],
             Decision::Run(Attempt {
