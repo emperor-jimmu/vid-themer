@@ -13,12 +13,12 @@ mod selector;
 use clap::Parser;
 use cli::{CliArgs, SelectionStrategy};
 use error::AppError;
-use ffmpeg::FFmpegExecutor;
+use ffmpeg::{AudioSegmentSource, FFmpegExecutor, MotionSegmentSource};
 use logger::FailureLogger;
 use processor::VideoProcessor;
 use progress::ProgressReporter;
 use scanner::VideoScanner;
-use selector::{ActionSelector, ClipSelector, IntenseAudioSelector, RandomSelector};
+use selector::{ClipConfig, ClipSelector, SelectionMode};
 
 /// Validate that the provided directory path exists and is a directory
 fn validate_directory(path: &std::path::Path) -> Result<(), AppError> {
@@ -132,30 +132,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create FFmpegExecutor with resolution and audio settings
     let ffmpeg_executor = FFmpegExecutor::new(args.resolution, args.include_audio, args.hw_accel);
 
-    let clip_config = selector::ClipConfig {
+    let clip_config = ClipConfig {
         min_duration: args.min_duration,
         max_duration: args.max_duration,
     };
-    let selector: Box<dyn ClipSelector> = match args.strategy {
-        SelectionStrategy::Random => Box::new(RandomSelector::new(
-            args.intro_exclusion_percent,
-            args.outro_exclusion_percent,
-            args.clip_count,
-            clip_config.clone(),
-        )),
-        SelectionStrategy::IntenseAudio => Box::new(IntenseAudioSelector::new(
-            args.intro_exclusion_percent,
-            args.outro_exclusion_percent,
-            args.clip_count,
-            clip_config.clone(),
-        )),
-        SelectionStrategy::Action => Box::new(ActionSelector::new(
-            args.intro_exclusion_percent,
-            args.outro_exclusion_percent,
-            args.clip_count,
-            clip_config,
-        )),
+
+    let mode = match args.strategy {
+        SelectionStrategy::Random => SelectionMode::Random,
+        SelectionStrategy::IntenseAudio => SelectionMode::Segments(Box::new(AudioSegmentSource)),
+        SelectionStrategy::Action => SelectionMode::Segments(Box::new(MotionSegmentSource)),
     };
+
+    let selector = ClipSelector::new(
+        args.intro_exclusion_percent,
+        args.outro_exclusion_percent,
+        clip_config,
+        mode,
+    );
 
     // Create VideoProcessor with selector and executor
     let processor = VideoProcessor::new(selector, ffmpeg_executor, args.clip_count, args.force);

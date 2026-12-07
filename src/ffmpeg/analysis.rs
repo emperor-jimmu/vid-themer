@@ -3,23 +3,27 @@
 use std::path::Path;
 use std::process::Command;
 
+use crate::selector::{Segment, SegmentSource};
+
 use super::constants::analysis;
 use super::error::FFmpegError;
 
-/// Audio segment with intensity information
-#[derive(Debug, Clone)]
-pub struct AudioSegment {
-    pub start_time: f64,
-    pub duration: f64,
-    pub intensity: f64,
+/// Audio intensity analysis as a segment source.
+pub struct AudioSegmentSource;
+
+impl SegmentSource for AudioSegmentSource {
+    fn segments(&self, video_path: &Path, duration: f64) -> Result<Vec<Segment>, FFmpegError> {
+        analyze_audio_intensity(video_path, duration)
+    }
 }
 
-/// Motion segment with score information
-#[derive(Debug, Clone)]
-pub struct MotionSegment {
-    pub start_time: f64,
-    pub duration: f64,
-    pub motion_score: f64,
+/// Motion intensity analysis as a segment source.
+pub struct MotionSegmentSource;
+
+impl SegmentSource for MotionSegmentSource {
+    fn segments(&self, video_path: &Path, duration: f64) -> Result<Vec<Segment>, FFmpegError> {
+        analyze_motion_intensity(video_path, duration)
+    }
 }
 
 /// Helper function to extract a numeric value after a label in a string
@@ -45,7 +49,7 @@ fn group_measurements_into_segments<F>(
     analysis_duration: f64,
     segment_duration: f64,
     aggregate_fn: F,
-) -> Vec<(f64, f64, f64)>
+) -> Vec<Segment>
 where
     F: Fn(&[f64]) -> f64,
 {
@@ -69,8 +73,11 @@ where
             .collect();
 
         if !segment_measurements.is_empty() {
-            let score = aggregate_fn(&segment_measurements);
-            segments.push((segment_start, segment_duration_val, score));
+            segments.push(Segment {
+                start_seconds: segment_start,
+                duration_seconds: segment_duration_val,
+                score: aggregate_fn(&segment_measurements),
+            });
         }
     }
 
@@ -78,10 +85,7 @@ where
 }
 
 /// Analyze audio intensity across the video duration
-pub fn analyze_audio_intensity(
-    video_path: &Path,
-    duration: f64,
-) -> Result<Vec<AudioSegment>, FFmpegError> {
+fn analyze_audio_intensity(video_path: &Path, duration: f64) -> Result<Vec<Segment>, FFmpegError> {
     let analysis_duration = duration.min(analysis::MAX_ANALYSIS_DURATION);
 
     let output = Command::new("ffmpeg")
@@ -135,33 +139,20 @@ pub fn analyze_audio_intensity(
         return analyze_audio_intensity_fallback(video_path, duration);
     }
 
-    let segments_data = group_measurements_into_segments(
+    Ok(group_measurements_into_segments(
         &measurements,
         duration,
         analysis_duration,
         analysis::SEGMENT_DURATION,
         |values| values.iter().sum::<f64>() / values.len() as f64,
-    );
-
-    let mut segments: Vec<AudioSegment> = segments_data
-        .into_iter()
-        .map(|(start, dur, intensity)| AudioSegment {
-            start_time: start,
-            duration: dur,
-            intensity,
-        })
-        .collect();
-
-    segments.sort_by(|a, b| b.intensity.total_cmp(&a.intensity));
-
-    Ok(segments)
+    ))
 }
 
 /// Fallback audio analysis using ebur128 filter
 fn analyze_audio_intensity_fallback(
     video_path: &Path,
     duration: f64,
-) -> Result<Vec<AudioSegment>, FFmpegError> {
+) -> Result<Vec<Segment>, FFmpegError> {
     const MAX_ANALYSIS_DURATION: f64 = 180.0;
     let analysis_duration = duration.min(MAX_ANALYSIS_DURATION);
 
@@ -209,36 +200,20 @@ fn analyze_audio_intensity_fallback(
         return Err(FFmpegError::NoAudioTrack);
     }
 
-    let segments_data = group_measurements_into_segments(
+    Ok(group_measurements_into_segments(
         &measurements,
         duration,
         analysis_duration,
         analysis::SEGMENT_DURATION,
         |values| values.iter().sum::<f64>() / values.len() as f64,
-    );
-
-    let mut segments: Vec<AudioSegment> = segments_data
-        .into_iter()
-        .map(|(start, dur, intensity)| AudioSegment {
-            start_time: start,
-            duration: dur,
-            intensity,
-        })
-        .collect();
-
-    segments.sort_by(|a, b| b.intensity.total_cmp(&a.intensity));
-
-    Ok(segments)
+    ))
 }
 
 /// Analyze motion intensity using scene detection
 ///
 /// This function samples frames at regular intervals and analyzes them for motion/action.
 /// Uses a lower frame rate for faster processing while still capturing motion patterns.
-pub fn analyze_motion_intensity(
-    video_path: &Path,
-    duration: f64,
-) -> Result<Vec<MotionSegment>, FFmpegError> {
+fn analyze_motion_intensity(video_path: &Path, duration: f64) -> Result<Vec<Segment>, FFmpegError> {
     let analysis_duration = duration.min(analysis::MAX_ANALYSIS_DURATION);
 
     // Sample at 0.2 fps (1 frame every 5 seconds) for faster processing
@@ -281,24 +256,77 @@ pub fn analyze_motion_intensity(
         return Ok(Vec::new());
     }
 
-    let segments_data = group_measurements_into_segments(
+    Ok(group_measurements_into_segments(
         &measurements,
         duration,
         analysis_duration,
         analysis::SEGMENT_DURATION,
         |values| values.iter().sum::<f64>(),
-    );
+    ))
+}
 
-    let mut segments: Vec<MotionSegment> = segments_data
-        .into_iter()
-        .map(|(start, dur, score)| MotionSegment {
-            start_time: start,
-            duration: dur,
-            motion_score: score,
-        })
-        .collect();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    segments.sort_by(|a, b| b.motion_score.total_cmp(&a.motion_score));
+    #[test]
+    fn extract_value_after_reads_decimal_and_negative() {
+        assert_eq!(
+            extract_value_after("pts_time:12.5", "pts_time:"),
+            Some(12.5)
+        );
+        assert_eq!(
+            extract_value_after("pts_time:-3.25 rest", "pts_time:"),
+            Some(-3.25)
+        );
+        assert_eq!(extract_value_after("no label here", "pts_time:"), None);
+    }
 
-    Ok(segments)
+    #[test]
+    fn group_measurements_scales_analysis_time_to_video_time() {
+        let measurements = [(0.0, 10.0), (10.0, 20.0), (30.0, 40.0)];
+        let segments =
+            group_measurements_into_segments(&measurements, 100.0, 50.0, 50.0, |values| {
+                values.iter().sum::<f64>() / values.len() as f64
+            });
+
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].start_seconds, 0.0);
+        assert_eq!(segments[0].duration_seconds, 50.0);
+        assert_eq!(segments[0].score, 15.0);
+        assert_eq!(segments[1].start_seconds, 50.0);
+        assert_eq!(segments[1].score, 40.0);
+    }
+
+    #[test]
+    fn group_measurements_keeps_mean_and_sum_aggregations_separate() {
+        let measurements = [(0.0, 10.0), (10.0, 20.0)];
+        let mean = group_measurements_into_segments(&measurements, 50.0, 50.0, 50.0, |values| {
+            values.iter().sum::<f64>() / values.len() as f64
+        });
+        let sum = group_measurements_into_segments(&measurements, 50.0, 50.0, 50.0, |values| {
+            values.iter().sum::<f64>()
+        });
+
+        assert_eq!(mean[0].score, 15.0);
+        assert_eq!(sum[0].score, 30.0);
+    }
+
+    #[test]
+    fn group_measurements_uses_half_open_segments() {
+        let segments =
+            group_measurements_into_segments(&[(25.0, 5.0)], 100.0, 50.0, 50.0, |values| values[0]);
+
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].start_seconds, 50.0);
+    }
+
+    #[test]
+    fn group_measurements_is_empty_without_measurements() {
+        let segments = group_measurements_into_segments(&[], 100.0, 100.0, 50.0, |values| {
+            values.iter().sum::<f64>()
+        });
+
+        assert!(segments.is_empty());
+    }
 }

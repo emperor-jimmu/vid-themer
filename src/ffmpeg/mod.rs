@@ -8,7 +8,7 @@ pub mod executor;
 pub mod metadata;
 
 // Re-export commonly used types
-pub use analysis::{analyze_audio_intensity, analyze_motion_intensity};
+pub use analysis::{AudioSegmentSource, MotionSegmentSource};
 pub use error::FFmpegError;
 pub use executor::FFmpegExecutor;
 pub use metadata::get_video_metadata as probe;

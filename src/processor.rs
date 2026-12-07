@@ -7,7 +7,7 @@ use crate::selector::ClipSelector;
 use std::path::PathBuf;
 
 pub struct VideoProcessor {
-    selector: Box<dyn ClipSelector>,
+    selector: ClipSelector,
     ffmpeg: FFmpegExecutor,
     clip_count: u8,
     force: bool,
@@ -15,7 +15,7 @@ pub struct VideoProcessor {
 
 impl VideoProcessor {
     pub fn new(
-        selector: Box<dyn ClipSelector>,
+        selector: ClipSelector,
         ffmpeg: FFmpegExecutor,
         clip_count: u8,
         force: bool,
@@ -80,7 +80,9 @@ impl VideoProcessor {
             }
         };
 
-        let mut time_ranges = self.selector.select(&video.path, metadata.duration);
+        let time_ranges = self
+            .selector
+            .select(&video.path, metadata.duration, clips_to_generate);
         if time_ranges.is_empty() {
             return ProcessResult {
                 video_path,
@@ -103,7 +105,6 @@ impl VideoProcessor {
                 video.path.display()
             );
         }
-        time_ranges.truncate(clips_to_generate);
 
         if let Err(e) = backdrops.ensure_dir() {
             return ProcessResult {

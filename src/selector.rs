@@ -1,5 +1,6 @@
 // Clip selection strategies (trait + implementations)
 
+use crate::ffmpeg::FFmpegError;
 use rand::RngExt;
 use std::path::Path;
 
@@ -38,20 +39,37 @@ impl TimeRange {
     }
 }
 
+/// A scored analysis window used to position a clip.
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub start_seconds: f64,
+    pub duration_seconds: f64,
+    pub score: f64,
+}
+
+/// Source of scored segment candidates for a video.
+pub trait SegmentSource {
+    fn segments(&self, video_path: &Path, duration: f64) -> Result<Vec<Segment>, FFmpegError>;
+}
+
+/// How a selector obtains candidate segments.
+pub enum SelectionMode {
+    Random,
+    Segments(Box<dyn SegmentSource>),
+}
+
 #[derive(Clone)]
 struct Policy {
     intro_exclusion_percent: f64,
     outro_exclusion_percent: f64,
-    clip_count: u8,
     config: ClipConfig,
 }
 
 impl Policy {
-    fn new(intro: f64, outro: f64, clip_count: u8, config: ClipConfig) -> Self {
+    fn new(intro: f64, outro: f64, config: ClipConfig) -> Self {
         Self {
             intro_exclusion_percent: intro,
             outro_exclusion_percent: outro,
-            clip_count,
             config,
         }
     }
@@ -113,7 +131,7 @@ fn gaps_for(intro: f64, outro: f64, clips: &[TimeRange], clip_duration: f64) -> 
     gaps
 }
 
-fn select_random(duration: f64, policy: &Policy) -> Vec<TimeRange> {
+fn select_random(duration: f64, policy: &Policy, wanted: usize) -> Vec<TimeRange> {
     let (intro, outro) = zone(duration, policy);
     if outro - intro < policy.config.min_duration {
         return fallback(duration, policy);
@@ -123,7 +141,7 @@ fn select_random(duration: f64, policy: &Policy) -> Vec<TimeRange> {
     let mut rng = rand::rng();
     let mut attempts = 0u32;
     let mut empty_gaps = 0u32;
-    while clips.len() < policy.clip_count as usize && attempts < 1000 {
+    while clips.len() < wanted && attempts < 1000 {
         attempts += 1;
         let clip_duration =
             rng.random_range(policy.config.min_duration..=policy.config.max_duration);
@@ -154,12 +172,12 @@ fn select_random(duration: f64, policy: &Policy) -> Vec<TimeRange> {
     }
 }
 
-struct Peak {
-    start: f64,
+fn select_from_segments(
+    segments: &[Segment],
     duration: f64,
-}
-
-fn select_from_peaks(peaks: &[Peak], duration: f64, policy: &Policy) -> Vec<TimeRange> {
+    policy: &Policy,
+    wanted: usize,
+) -> Vec<TimeRange> {
     let (intro, outro) = zone(duration, policy);
     if outro - intro < policy.config.min_duration {
         return fallback(duration, policy);
@@ -168,15 +186,15 @@ fn select_from_peaks(peaks: &[Peak], duration: f64, policy: &Policy) -> Vec<Time
     let clip_duration = policy.config.min_duration
         + (policy.config.max_duration - policy.config.min_duration) * 0.5;
     let mut selected = Vec::new();
-    for peak in peaks {
-        if selected.len() >= policy.clip_count as usize {
+    for segment in segments {
+        if selected.len() >= wanted {
             break;
         }
-        let peak_end = peak.start + peak.duration;
-        if peak.start < intro || peak_end > outro {
+        let segment_end = segment.start_seconds + segment.duration_seconds;
+        if segment.start_seconds < intro || segment_end > outro {
             continue;
         }
-        let mut start = (peak.start - clip_duration / 2.0).max(intro);
+        let mut start = (segment.start_seconds - clip_duration / 2.0).max(intro);
         let mut end = start + clip_duration;
         if end > outro {
             end = outro;
@@ -203,84 +221,35 @@ fn select_from_peaks(peaks: &[Peak], duration: f64, policy: &Policy) -> Vec<Time
     }
 }
 
-pub trait ClipSelector: Send + Sync {
-    fn select(&self, video_path: &Path, duration: f64) -> Vec<TimeRange>;
-}
-
-pub struct RandomSelector {
+pub struct ClipSelector {
     policy: Policy,
+    mode: SelectionMode,
 }
 
-impl RandomSelector {
-    pub fn new(intro: f64, outro: f64, clip_count: u8, config: ClipConfig) -> Self {
+impl ClipSelector {
+    pub fn new(
+        intro_exclusion_percent: f64,
+        outro_exclusion_percent: f64,
+        config: ClipConfig,
+        mode: SelectionMode,
+    ) -> Self {
         Self {
-            policy: Policy::new(intro, outro, clip_count, config),
+            policy: Policy::new(intro_exclusion_percent, outro_exclusion_percent, config),
+            mode,
         }
     }
-}
 
-impl ClipSelector for RandomSelector {
-    fn select(&self, _video_path: &Path, duration: f64) -> Vec<TimeRange> {
-        select_random(duration, &self.policy)
-    }
-}
-
-pub struct IntenseAudioSelector {
-    policy: Policy,
-}
-
-impl IntenseAudioSelector {
-    pub fn new(intro: f64, outro: f64, clip_count: u8, config: ClipConfig) -> Self {
-        Self {
-            policy: Policy::new(intro, outro, clip_count, config),
-        }
-    }
-}
-
-impl ClipSelector for IntenseAudioSelector {
-    fn select(&self, video_path: &Path, duration: f64) -> Vec<TimeRange> {
-        match crate::ffmpeg::analyze_audio_intensity(video_path, duration) {
-            Ok(segments) if !segments.is_empty() => {
-                let peaks = segments
-                    .iter()
-                    .map(|s| Peak {
-                        start: s.start_time,
-                        duration: s.duration,
-                    })
-                    .collect::<Vec<_>>();
-                select_from_peaks(&peaks, duration, &self.policy)
-            }
-            _ => fallback(duration, &self.policy),
-        }
-    }
-}
-
-pub struct ActionSelector {
-    policy: Policy,
-}
-
-impl ActionSelector {
-    pub fn new(intro: f64, outro: f64, clip_count: u8, config: ClipConfig) -> Self {
-        Self {
-            policy: Policy::new(intro, outro, clip_count, config),
-        }
-    }
-}
-
-impl ClipSelector for ActionSelector {
-    fn select(&self, video_path: &Path, duration: f64) -> Vec<TimeRange> {
-        match crate::ffmpeg::analyze_motion_intensity(video_path, duration) {
-            Ok(segments) if !segments.is_empty() => {
-                let peaks = segments
-                    .iter()
-                    .map(|s| Peak {
-                        start: s.start_time,
-                        duration: s.duration,
-                    })
-                    .collect::<Vec<_>>();
-                select_from_peaks(&peaks, duration, &self.policy)
-            }
-            _ => fallback(duration, &self.policy),
+    /// At most `wanted` clips. A `Segments` source may return them in any order.
+    pub fn select(&self, video_path: &Path, duration: f64, wanted: usize) -> Vec<TimeRange> {
+        match &self.mode {
+            SelectionMode::Random => select_random(duration, &self.policy, wanted),
+            SelectionMode::Segments(source) => match source.segments(video_path, duration) {
+                Ok(mut segments) if !segments.is_empty() => {
+                    segments.sort_by(|a, b| b.score.total_cmp(&a.score));
+                    select_from_segments(&segments, duration, &self.policy, wanted)
+                }
+                _ => fallback(duration, &self.policy),
+            },
         }
     }
 }
@@ -289,11 +258,10 @@ impl ClipSelector for ActionSelector {
 mod tests {
     use super::*;
 
-    fn policy(intro: f64, outro: f64, count: u8, min: f64, max: f64) -> Policy {
+    fn policy(intro: f64, outro: f64, min: f64, max: f64) -> Policy {
         Policy::new(
             intro,
             outro,
-            count,
             ClipConfig {
                 min_duration: min,
                 max_duration: max,
@@ -306,9 +274,40 @@ mod tests {
         range.start_seconds >= intro - 1e-9 && range.end() <= outro + 1e-9
     }
 
+    fn segment(start: f64, duration: f64, score: f64) -> Segment {
+        Segment {
+            start_seconds: start,
+            duration_seconds: duration,
+            score,
+        }
+    }
+
+    struct FixedSource(Vec<Segment>);
+
+    impl SegmentSource for FixedSource {
+        fn segments(&self, _: &Path, _: f64) -> Result<Vec<Segment>, FFmpegError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct FailingSource;
+
+    impl SegmentSource for FailingSource {
+        fn segments(&self, _: &Path, _: f64) -> Result<Vec<Segment>, FFmpegError> {
+            Err(FFmpegError::NoAudioTrack)
+        }
+    }
+
+    fn config() -> ClipConfig {
+        ClipConfig {
+            min_duration: 20.0,
+            max_duration: 30.0,
+        }
+    }
+
     #[test]
     fn fallback_uses_zone_middle_when_zone_fits() {
-        let policy = policy(10.0, 10.0, 1, 20.0, 30.0);
+        let policy = policy(10.0, 10.0, 20.0, 30.0);
         let clips = fallback(100.0, &policy);
         assert_eq!(clips.len(), 1);
         assert!((clips[0].duration_seconds - 30.0).abs() < 1e-9);
@@ -318,7 +317,7 @@ mod tests {
 
     #[test]
     fn fallback_uses_file_middle_when_only_the_file_fits() {
-        let policy = policy(45.0, 45.0, 1, 20.0, 30.0);
+        let policy = policy(45.0, 45.0, 20.0, 30.0);
         let clips = fallback(100.0, &policy);
         assert_eq!(clips.len(), 1);
         assert!((clips[0].duration_seconds - 30.0).abs() < 1e-9);
@@ -328,50 +327,34 @@ mod tests {
 
     #[test]
     fn fallback_is_empty_when_the_file_is_shorter_than_min() {
-        let policy = policy(0.0, 0.0, 1, 20.0, 30.0);
+        let policy = policy(0.0, 0.0, 20.0, 30.0);
         assert!(fallback(10.0, &policy).is_empty());
     }
 
     #[test]
     fn short_list_is_not_padded() {
-        let policy = policy(0.0, 0.0, 3, 20.0, 30.0);
-        let peaks = [Peak {
-            start: 40.0,
-            duration: 10.0,
-        }];
-        let clips = select_from_peaks(&peaks, 200.0, &policy);
+        let policy = policy(0.0, 0.0, 20.0, 30.0);
+        let segments = [segment(40.0, 10.0, 0.0)];
+        let clips = select_from_segments(&segments, 200.0, &policy, 3);
         assert_eq!(clips.len(), 1);
     }
 
     #[test]
-    fn overlapping_peaks_yield_one_clip() {
-        let policy = policy(0.0, 0.0, 2, 20.0, 30.0);
-        let peaks = [
-            Peak {
-                start: 50.0,
-                duration: 10.0,
-            },
-            Peak {
-                start: 52.0,
-                duration: 10.0,
-            },
-        ];
-        let clips = select_from_peaks(&peaks, 200.0, &policy);
+    fn overlapping_segments_yield_one_clip() {
+        let policy = policy(0.0, 0.0, 20.0, 30.0);
+        let segments = [segment(50.0, 10.0, 0.0), segment(52.0, 10.0, 0.0)];
+        let clips = select_from_segments(&segments, 200.0, &policy, 2);
         assert_eq!(clips.len(), 1);
-        assert!(!clips[0].overlaps(&clips[0]) || clips.len() == 1);
         for pair in clips.windows(2) {
             assert!(!pair[0].overlaps(&pair[1]));
         }
     }
 
     #[test]
-    fn peak_outside_the_zone_is_not_used() {
-        let policy = policy(20.0, 20.0, 1, 20.0, 30.0);
-        let peaks = [Peak {
-            start: 1.0,
-            duration: 5.0,
-        }];
-        let clips = select_from_peaks(&peaks, 100.0, &policy);
+    fn segment_outside_the_zone_is_not_used() {
+        let policy = policy(20.0, 20.0, 20.0, 30.0);
+        let segments = [segment(1.0, 5.0, 0.0)];
+        let clips = select_from_segments(&segments, 100.0, &policy, 1);
         assert_eq!(clips.len(), 1);
         assert!(in_zone(&clips[0], 100.0, &policy));
         assert!(clips[0].start_seconds > 10.0);
@@ -394,5 +377,82 @@ mod tests {
             gaps.iter()
                 .any(|(start, end)| *start == 20.0 && *end == 40.0)
         );
+    }
+
+    #[test]
+    fn highest_score_wins_when_wanted_is_one() {
+        let segments = vec![segment(40.0, 10.0, 1.0), segment(120.0, 10.0, 9.0)];
+        let selector = ClipSelector::new(
+            0.0,
+            0.0,
+            config(),
+            SelectionMode::Segments(Box::new(FixedSource(segments))),
+        );
+
+        let clips = selector.select(Path::new("movie.mp4"), 200.0, 1);
+
+        assert_eq!(clips.len(), 1);
+        assert!((clips[0].start_seconds - 107.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn source_error_falls_back() {
+        let selector = ClipSelector::new(
+            10.0,
+            10.0,
+            config(),
+            SelectionMode::Segments(Box::new(FailingSource)),
+        );
+
+        let clips = selector.select(Path::new("movie.mp4"), 100.0, 2);
+
+        assert_eq!(clips.len(), 1);
+        assert!((clips[0].start_seconds - 35.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn empty_source_falls_back() {
+        let selector = ClipSelector::new(
+            10.0,
+            10.0,
+            config(),
+            SelectionMode::Segments(Box::new(FixedSource(Vec::new()))),
+        );
+
+        let clips = selector.select(Path::new("movie.mp4"), 100.0, 2);
+
+        assert_eq!(clips.len(), 1);
+        assert!((clips[0].start_seconds - 35.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn wanted_bounds_the_selection() {
+        let segments = vec![
+            segment(20.0, 10.0, 5.0),
+            segment(60.0, 10.0, 4.0),
+            segment(100.0, 10.0, 3.0),
+        ];
+        let selector = ClipSelector::new(
+            0.0,
+            0.0,
+            config(),
+            SelectionMode::Segments(Box::new(FixedSource(segments))),
+        );
+
+        let clips = selector.select(Path::new("movie.mp4"), 300.0, 2);
+
+        assert_eq!(clips.len(), 2);
+    }
+
+    #[test]
+    fn random_mode_selects_within_the_zone() {
+        let selector = ClipSelector::new(2.0, 40.0, config(), SelectionMode::Random);
+
+        let clips = selector.select(Path::new("movie.mp4"), 300.0, 1);
+
+        assert_eq!(clips.len(), 1);
+        let (intro, outro) = zone(300.0, &Policy::new(2.0, 40.0, config()));
+        assert!(clips[0].start_seconds >= intro - 1e-9);
+        assert!(clips[0].end() <= outro + 1e-9);
     }
 }
